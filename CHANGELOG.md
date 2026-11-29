@@ -4,10 +4,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-29
+
+First stable release. This is the complete feature baseline for the 1.x series.
+
 ### Changed
 - The project is now called **VulnFlow**, with a new logo and favicon. Existing Docker deployments keep their data: the volumes, database name, and `RM_` settings are unchanged.
 
 ### Added
+- Release commands keep the API, backend package, lockfile, frontend package, and dated changelog in sync. The sidebar and sign-in page display the running API version.
+- GUI backup restore with a safety snapshot and a reloadable progress page.
+- Report designer with editable sections, layout, branding, and preview.
 - **Backup and restore**: one `.tar.gz` archive with the database, uploaded scans, and generated reports. Admins can make, download, and delete backups under *Settings → Backups*, or turn on automatic daily or weekly backups that keep the newest *N*. CLI: `backup`, `list-backups`, and `restore`. Make targets: `make docker-backup` (now a full backup instead of a database dump only) and `make docker-restore FILE=…`. Restoring a backup from an older version upgrades it to the current schema, ends all sessions, and is recorded in the audit log. Docker stores archives in a new `vulnflow_backups` volume; set `RM_BACKUP_DIR` to put them elsewhere.
 - **Software inventory** (*Software* page): every operating system, application, package, and network service Nessus detected, with its version, grouped by product with a host count per version. Search by product, vendor, or CPE. Filter by category, network, IP range, and version expressions such as `19.3`, `2.4.*`, `<2.17.1`, or `>=2.0 <2.17.1` to find the hosts a CVE affects. Export the matching hosts to CSV or Excel.
 - Versions are read from the CPE plugin, SSH package lists (dpkg and rpm), Windows installed software, HTTP and SSH banners, the Oracle TNS listener, and the `Version :` blocks of detection plugins. The same install reported by several plugins is merged per host.

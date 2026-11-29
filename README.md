@@ -6,6 +6,8 @@
 
 Built for security teams in regulated organisations (banks, payment processors, insurers) that need role-based access, network-scoped visibility, an audit trail, and an air-gapped-friendly deployment.
 
+The current stable version is listed in the [changelog](CHANGELOG.md), in the app sidebar, and at `/api/health`. Future releases follow [Semantic Versioning](docs/releases.md).
+
 ![Dashboard](docs/screenshots/dashboard.jpg)
 
 ## Why

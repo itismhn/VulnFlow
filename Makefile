@@ -1,4 +1,4 @@
-.PHONY: help install dev-db migrate api worker web test lint typecheck demo \
+.PHONY: help install dev-db migrate api worker web test lint typecheck demo version-check release \
 	docker-env docker-up docker-down docker-ps docker-logs docker-admin docker-demo docker-backup docker-restore docker-bundle
 
 BACKEND := backend
@@ -7,12 +7,20 @@ PY := $(BACKEND)/.venv/bin
 COMPOSE := docker compose -f deploy/docker-compose.yml --env-file .env
 BUNDLE := dist/vulnflow-offline
 PLATFORM ?= linux/amd64
+RELEASE_PYTHON ?= python3
+BUMP ?= patch
 # Extra docker build flags, e.g. BUILD_FLAGS="--build-arg HTTPS_PROXY=http://proxy:3128"
 BUILD_FLAGS ?=
 IMAGES := vulnflow-api:latest vulnflow-web:latest postgres:17-alpine redis:7-alpine
 
 help:  ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+
+version-check:  ## Check that package versions and the changelog agree (Python 3.12+)
+	$(RELEASE_PYTHON) scripts/release.py --check
+
+release:  ## Prepare a release from Unreleased notes (BUMP=patch|minor|major)
+	$(RELEASE_PYTHON) scripts/release.py $(BUMP)
 
 install:  ## Install backend (uv) and frontend (pnpm) dependencies
 	cd $(BACKEND) && uv sync

@@ -23,6 +23,7 @@ import {
   Users,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { AppVersion } from "@/components/app-version";
 import { LogoMark } from "@/components/brand";
 import { DropdownMenu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/overlay";
 import { Button, Kbd } from "@/components/ui/primitives";
@@ -120,6 +121,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           </div>
         );
       })}
+      <AppVersion className="mt-auto px-2" />
     </nav>
   );
 }

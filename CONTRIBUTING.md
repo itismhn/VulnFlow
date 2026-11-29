@@ -47,6 +47,7 @@ frontend/src/
 - **Schema changes** need an Alembic migration: `cd backend && .venv/bin/alembic revision --autogenerate -m "describe change"`.
 - **Frontend:** severity colours are reserved for risk and the brand colour for actions; never use one for the other. Check new UI in light and dark mode and at mobile width.
 - Keep pull requests focused, and add or update tests for behaviour changes.
+- Add notable changes under `Unreleased` in [CHANGELOG.md](CHANGELOG.md). Bump the version when preparing a release, using the [release workflow](docs/releases.md).
 
 ## Commit messages
 

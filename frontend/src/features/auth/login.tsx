@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { AppVersion } from "@/components/app-version";
 import { LogoMark } from "@/components/brand";
 import { Button, Field, Input } from "@/components/ui/primitives";
 import { ApiError, api } from "@/lib/api";
@@ -93,6 +94,7 @@ export function LoginPage() {
             Forgot your password? Ask an administrator to reset it. Accounts lock for 15 minutes after
             repeated failed attempts.
           </p>
+          <AppVersion className="border-t border-line pt-4" />
         </form>
       </main>
     </div>
