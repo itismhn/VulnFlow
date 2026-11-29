@@ -78,7 +78,7 @@ VulnFlow turns a pile of scan exports into a managed, auditable vulnerability ba
 **Backup & restore**
 - One archive holds everything: the database, uploaded `.nessus` files, and generated reports.
 - **Back up now** under *Settings*, or automatic daily or weekly backups that keep the last *N*. Download any archive from the same page.
-- Restore with one command. Backups from older versions are migrated on restore. See [Backup and restore](#backup-and-restore).
+- Restore from **Settings → Backups** with confirmation, progress, and a safety backup of current data. Backups from older versions are migrated on restore. See [Backup and restore](#backup-and-restore).
 
 | Findings by network | Finding detail (dark mode) |
 |---|---|
@@ -295,6 +295,14 @@ Archives contain every finding and the users' password hashes, so store them lik
 
 **Restore** replaces everything currently in VulnFlow with the backup's contents:
 
+In **Settings → Backups**, click **Restore** beside an archive, type `RESTORE`, then confirm.
+This is available to administrators. Wait for active imports and reports to finish first; if other work is active, the restore is refused and you can retry.
+VulnFlow saves a manual safety backup before replacing data, pauses API requests and background jobs during the restore, and shows progress on a separate page that can be reloaded.
+After completion, sign in again using an account from the restored backup. Jobs queued before the restore are discarded so they cannot modify restored records; submit any needed imports or reports again.
+If the server stops during a restore, the progress page reports it as interrupted. The safety archive remains in the backup folder for recovery.
+
+For recovery when the GUI is unavailable, or to restore an archive copied from another server, the command line is also available:
+
 ```bash
 make docker-restore FILE=backups/vulnflow-20261110-013000-scheduled.tar.gz
 ```
@@ -313,7 +321,7 @@ Without Docker, stop the API and worker, then run `.venv/bin/python -m app.cli r
 
 Notes:
 - A backup from an older VulnFlow version is upgraded to the current schema during the restore. A backup from a **newer** version is refused: upgrade VulnFlow first.
-- The restore refuses to run while other database connections are open (the API or worker still running). `--force` overrides this.
+- Command-line restore refuses to run while other database connections are open (the API or worker still running). `--force` overrides this. GUI restore coordinates access through a lock on the shared storage volume; all API and worker instances must use the same `RM_STORAGE_DIR`, as in the supplied Docker stack.
 - All sessions are ended, so everyone signs in again afterwards. The restore is recorded in the audit log.
 - The archive is checked before anything is changed: unexpected entries, missing parts, or paths outside the storage folder stop the restore.
 - `pg_dump` must be the same major version as the PostgreSQL server or newer. The Docker image ships version 17, matching the bundled `postgres:17` database.

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { DatabaseBackup, Download, Plus, Trash2 } from "lucide-react";
+import { DatabaseBackup, Download, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Dialog } from "@/components/ui/overlay";
@@ -380,7 +380,7 @@ function GeneralSection() {
 function BackupSection() {
   const qc = useQueryClient();
   const { data: settings } = useAppSettings();
-  const { data } = useQuery({
+  const { data, error: backupsError } = useQuery({
     queryKey: ["backups"],
     queryFn: () => api.get<BackupList>("/backups"),
     // Poll while a backup runs so the new archive shows up without a reload
@@ -391,6 +391,8 @@ function BackupSection() {
     backup_keep: number;
   } | null>(null);
   const [toDelete, setToDelete] = useState<string | null>(null);
+  const [toRestore, setToRestore] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState("");
   useEffect(() => {
     if (settings)
       setSchedule({ backup_schedule: settings.backup_schedule, backup_keep: settings.backup_keep });
@@ -414,6 +416,15 @@ function BackupSection() {
     },
     onError: (e: Error) => toast.error(e.message),
   });
+  const restore = useMutation({
+    mutationFn: (name: string) =>
+      api.post<{ token: string }>(`/backups/${encodeURIComponent(name)}/restore`, { confirmation }),
+    onSuccess: ({ token }) => {
+      sessionStorage.setItem("restore-token", token);
+      window.location.assign("/restore");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
   const saveSchedule = useMutation({
     mutationFn: (body: Partial<AppSettings>) => api.put<AppSettings>("/settings", body),
     onSuccess: (s) => {
@@ -424,6 +435,7 @@ function BackupSection() {
   });
 
   const running = !!data?.running_since;
+  const busy = running || restore.isPending;
   const last = data?.last_run;
   const scheduleDirty =
     !!schedule &&
@@ -440,6 +452,7 @@ function BackupSection() {
             variant="primary"
             size="sm"
             loading={running || start.isPending}
+            disabled={restore.isPending}
             onClick={() => start.mutate()}
           >
             <DatabaseBackup className="size-3.5" /> {running ? "Backing up…" : "Back up now"}
@@ -452,6 +465,7 @@ function BackupSection() {
             <div>
               <Select
                 value={schedule.backup_schedule}
+                disabled={busy}
                 onChange={(e) =>
                   setSchedule({
                     ...schedule,
@@ -473,6 +487,7 @@ function BackupSection() {
                 min={1}
                 max={365}
                 value={schedule.backup_keep}
+                disabled={busy}
                 onChange={(e) => setSchedule({ ...schedule, backup_keep: Number(e.target.value) })}
                 className="w-24 font-mono"
               />
@@ -481,7 +496,7 @@ function BackupSection() {
           </Field>
           <Button
             size="sm"
-            disabled={!scheduleDirty}
+            disabled={!scheduleDirty || busy}
             loading={saveSchedule.isPending}
             onClick={() => saveSchedule.mutate(schedule)}
             className="mb-5"
@@ -494,6 +509,9 @@ function BackupSection() {
         <p className="border-b border-line bg-critical/10 px-4 py-2 text-sm text-critical">
           The last {last.kind} backup failed ({fmtDate(last.at, true)}): {last.error}
         </p>
+      )}
+      {backupsError && (
+        <p className="px-4 py-3 text-sm text-critical">Could not load backups: {backupsError.message}</p>
       )}
       {!data || data.items.length === 0 ? (
         <p className="px-4 py-8 text-center text-sm text-ink-3">No backups yet.</p>
@@ -515,6 +533,7 @@ function BackupSection() {
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={restore.isPending}
                 onClick={() =>
                   window.location.assign(downloadUrl(`/backups/${encodeURIComponent(b.name)}/download`))
                 }
@@ -522,9 +541,20 @@ function BackupSection() {
                 <Download className="size-3.5" /> Download
               </Button>
               <Button
+                size="sm"
+                disabled={busy || start.isPending || remove.isPending}
+                onClick={() => {
+                  setConfirmation("");
+                  setToRestore(b.name);
+                }}
+              >
+                <RotateCcw className="size-3.5" /> Restore
+              </Button>
+              <Button
                 size="icon"
                 variant="ghost"
                 aria-label="Delete backup"
+                disabled={busy || start.isPending}
                 onClick={() => setToDelete(b.name)}
               >
                 <Trash2 className="size-4" />
@@ -534,10 +564,47 @@ function BackupSection() {
         </ul>
       )}
       <p className="border-t border-line px-4 py-3 text-xs text-ink-3">
-        Stored in <span className="font-mono">{data?.directory}</span>. To restore, stop the api and worker
-        and run <span className="font-mono">python -m app.cli restore &lt;file&gt;</span> (see the README).
-        The .env file with the secret key is not included; keep it with your backups.
+        Stored in <span className="font-mono">{data?.directory}</span>. Use Restore beside an archive to
+        replace the database and stored files. A safety backup is saved first. The .env file with the secret
+        key is not included; keep it with your backups.
       </p>
+      <Dialog
+        open={toRestore !== null}
+        onOpenChange={(open) => !open && !restore.isPending && setToRestore(null)}
+        title="Restore this backup?"
+        description="This replaces all current users, settings, findings, scans, and report files. Everyone will need to sign in again with an account from the backup."
+        footer={
+          <>
+            <Button variant="ghost" disabled={restore.isPending} onClick={() => setToRestore(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={confirmation !== "RESTORE" || busy}
+              loading={restore.isPending}
+              onClick={() => toRestore && restore.mutate(toRestore)}
+            >
+              Restore backup
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-sm">
+          <p className="break-all font-mono text-ink-2">{toRestore}</p>
+          <p>
+            VulnFlow saves a safety backup first, then pauses access while restoring. Wait for active imports
+            and reports to finish before starting.
+          </p>
+          <Field label="Type RESTORE to confirm">
+            <Input
+              value={confirmation}
+              disabled={restore.isPending}
+              autoComplete="off"
+              onChange={(e) => setConfirmation(e.target.value)}
+            />
+          </Field>
+        </div>
+      </Dialog>
       <Dialog
         open={toDelete !== null}
         onOpenChange={(open) => !open && setToDelete(null)}

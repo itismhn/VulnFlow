@@ -508,6 +508,16 @@ export interface BackupList {
   running_since: string | null;
   last_run: { kind: string; ok: boolean; name: string; error: string; at: string } | null;
   directory: string;
+  last_restore: RestoreStatus | null;
+}
+
+export interface RestoreStatus {
+  id: string;
+  name: string;
+  state: "running" | "done" | "failed";
+  stage: string;
+  safety_backup: string | null;
+  error: string;
 }
 
 export interface SlaRow {

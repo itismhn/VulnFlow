@@ -1,3 +1,4 @@
+import fcntl
 import io
 import json
 import shutil
@@ -10,8 +11,9 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.core.maintenance import gate_path
 from app.core.storage import scan_file_path
-from app.models import AppSetting, AuditLog, Network, RefreshToken
+from app.models import AppSetting, AuditLog, Network, RefreshToken, ReportJob, Scan
 from app.models.enums import Role
 from app.services import backup
 from tests.conftest import ApiClient, login, make_user
@@ -150,3 +152,141 @@ def test_schedule_and_retention() -> None:
     with SessionLocal() as s:
         assert not backup.scheduled_due(s)
         assert backup.scheduled_due(s, now=datetime.now(UTC) + timedelta(days=1))
+
+
+def test_gui_restore_saves_current_data_and_ends_sessions(admin_client: ApiClient) -> None:
+    admin_client.post("/api/v1/networks", json={"name": "Original", "cidr": "10.1.0.0/16"})
+    with SessionLocal() as db:
+        db.add(Scan(name="Unfinished import", filename="scan.nessus", sha256="9" * 64, file_path="old"))
+        db.add(ReportJob(name="Unfinished report", format="pdf"))
+        db.commit()
+        original = backup.create_backup(db)
+    admin_client.post("/api/v1/networks", json={"name": "Later", "cidr": "10.2.0.0/16"})
+    response = admin_client.post(f"/api/v1/backups/{original.name}/restore", json={"confirmation": "RESTORE"})
+    assert response.status_code == 202, response.text
+    token = response.json()["token"]
+    result = admin_client.post("/api/v1/backups/restore-status", json={"token": token})
+    assert result.status_code == 200
+    state = result.json()
+    assert state["state"] == "done", state
+    safety = backup.backup_file(state["safety_backup"])
+    assert safety.name != original.name
+    with SessionLocal() as db:
+        assert list(db.scalars(select(Network.name))) == ["Original"]
+        assert db.scalar(select(RefreshToken.id).where(RefreshToken.revoked_at.is_(None))) is None
+        assert db.scalar(select(Scan.status)) == "failed"
+        assert db.scalar(select(ReportJob.status)) == "failed"
+    assert admin_client.get("/api/v1/backups").status_code == 401
+    login(admin_client)
+    assert admin_client.get("/api/v1/backups").json()["last_restore"]["state"] == "done"
+    backup.restore_backup(safety)
+    with SessionLocal() as db:
+        assert sorted(db.scalars(select(Network.name))) == ["Later", "Original"]
+        assert db.scalar(select(AuditLog.id).where(AuditLog.action == "backup.restore_requested"))
+
+
+def test_gui_restore_requires_admin_and_confirmation(admin_client: ApiClient) -> None:
+    with SessionLocal() as db:
+        info = backup.create_backup(db)
+    url = f"/api/v1/backups/{info.name}/restore"
+    assert admin_client.post(url, json={"confirmation": "yes"}).status_code == 400
+    assert backup.restore_status() is None
+    make_user("analyst", Role.ANALYST)
+    login(admin_client, "analyst")
+    assert admin_client.post(url, json={"confirmation": "RESTORE"}).status_code == 403
+
+
+def test_gui_restore_refuses_active_work(admin_client: ApiClient) -> None:
+    with SessionLocal() as db:
+        info = backup.create_backup(db)
+    with gate_path().open("a+b") as busy:
+        fcntl.flock(busy, fcntl.LOCK_SH)
+        response = admin_client.post(f"/api/v1/backups/{info.name}/restore", json={"confirmation": "RESTORE"})
+    assert response.status_code == 409
+    assert backup.restore_status() is None
+    assert backup.acquire_lock()
+    try:
+        response = admin_client.post(f"/api/v1/backups/{info.name}/restore", json={"confirmation": "RESTORE"})
+        assert response.status_code == 409
+    finally:
+        backup.release_lock()
+
+
+def test_maintenance_blocks_requests_but_status_needs_capability(admin_client: ApiClient) -> None:
+    from app.core.security import create_token
+
+    backup.record_restore({"id": "operation", "state": "running", "stage": "Restoring database…"})
+    token = create_token("operation", "restore", timedelta(minutes=5))
+    with gate_path().open("a+b") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        assert admin_client.get("/api/v1/networks").status_code == 503
+        assert admin_client.post("/api/v1/backups/restore-status", json={"token": token}).status_code == 200
+        assert admin_client.post("/api/v1/backups/restore-status", json={"token": "bad"}).status_code == 403
+        access = create_token("operation", "access", timedelta(minutes=5))
+        assert admin_client.post("/api/v1/backups/restore-status", json={"token": access}).status_code == 403
+    assert admin_client.get("/api/v1/networks").status_code == 200
+
+
+def test_failed_gui_restore_keeps_data_and_releases_locks(admin_client: ApiClient, monkeypatch) -> None:
+    with SessionLocal() as db:
+        info = backup.create_backup(db)
+
+    def fail_snapshot(*args, **kwargs):
+        raise backup.BackupError("No space for safety backup")
+
+    monkeypatch.setattr(backup, "create_backup", fail_snapshot)
+    response = admin_client.post(f"/api/v1/backups/{info.name}/restore", json={"confirmation": "RESTORE"})
+    state = admin_client.post(
+        "/api/v1/backups/restore-status", json={"token": response.json()["token"]}
+    ).json()
+    assert state["state"] == "failed"
+    assert "No space" in state["error"]
+    assert backup.running_since() is None
+    assert admin_client.get("/api/v1/backups").status_code == 200
+
+
+def test_worker_discards_jobs_from_before_restore() -> None:
+    from app.core.maintenance import generation
+    from app.workers.tasks import expire_risk_task
+
+    old = generation()
+    (settings.storage_dir / ".data-generation").write_text("restored")
+    try:
+        result = expire_risk_task.apply(headers={"data_generation": old})
+        assert result.state == "IGNORED"
+        assert expire_risk_task.delay().state == "SUCCESS"
+    finally:
+        (settings.storage_dir / ".data-generation").write_text(old)
+
+
+def test_interrupted_restore_is_reported_and_unlocks_backups(admin_client: ApiClient) -> None:
+    from app.core.security import create_token
+
+    backup.record_restore({"id": "interrupted", "state": "running"})
+    assert backup.acquire_lock()
+    token = create_token("interrupted", "restore", timedelta(minutes=5))
+    response = admin_client.post("/api/v1/backups/restore-status", json={"token": token})
+    assert response.json()["state"] == "failed"
+    assert response.json()["stage"] == "Restore interrupted"
+    assert backup.running_since() is None
+
+
+def test_restore_sql_failure_rolls_back_live_database(admin_client: ApiClient, monkeypatch) -> None:
+    admin_client.post("/api/v1/networks", json={"name": "Keep me", "cidr": "10.9.0.0/16"})
+    with SessionLocal() as db:
+        info = backup.create_backup(db)
+    real_run = backup._run
+
+    def corrupt_sql(cmd, env):
+        real_run(cmd, env)
+        if "--file" in cmd and "pg_restore" in cmd[0]:
+            from pathlib import Path
+
+            with Path(cmd[cmd.index("--file") + 1]).open("a") as sql:
+                sql.write("\nSELECT * FROM nonexistent_restore_test_table;\n")
+
+    monkeypatch.setattr(backup, "_run", corrupt_sql)
+    with pytest.raises(backup.BackupError, match="psql failed"):
+        backup.restore_backup(backup.backup_file(info.name), force=True)
+    with SessionLocal() as db:
+        assert list(db.scalars(select(Network.name))) == ["Keep me"]

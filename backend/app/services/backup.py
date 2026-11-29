@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -39,6 +40,7 @@ STORAGE_DIRS = ("scans", "reports", "report-assets")
 NAME_RE = re.compile(r"^vulnflow-\d{8}-\d{6}-(manual|scheduled)\.tar\.gz$")
 LOCK_NAME = ".backup.lock"
 LAST_RUN_NAME = ".last-run.json"
+RESTORE_STATUS_NAME = ".restore-status.json"
 # A lock older than this is left over from a crashed run
 STALE_LOCK = timedelta(hours=12)
 
@@ -357,6 +359,8 @@ def _safe_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
     for m in members:
         if not m.isfile() or not allowed.match(m.name):
             raise BackupError(f"Unexpected entry in backup: {m.name!r}")
+    if len({m.name for m in members}) != len(members):
+        raise BackupError("The backup contains duplicate entries")
     if "database.dump" not in {m.name for m in members}:
         raise BackupError("The backup has no database dump")
     return members
@@ -410,23 +414,38 @@ def restore_backup(
             members = _safe_members(tar)
             tar.extractall(work, members=members, filter="data")
 
-        say("Restoring database…")
-        with engine.begin() as conn:
-            conn.execute(text("DROP SCHEMA public CASCADE"))
-            conn.execute(text("CREATE SCHEMA public"))
-        engine.dispose()
+        # Generate and validate the SQL before touching the live schema. psql wraps
+        # the schema replacement and dump in one transaction, so SQL errors roll back.
         args, env = _pg_args()
+        sql = work / "restore.sql"
         _run(
             [
                 _pg_tool("pg_restore"),
                 "--no-owner",
                 "--no-privileges",
-                "--exit-on-error",
-                *args,
+                "--file",
+                str(sql),
                 str(work / "database.dump"),
             ],
             env,
         )
+        say("Restoring database…")
+        _run(
+            [
+                _pg_tool("psql"),
+                "-X",
+                "--single-transaction",
+                "--set",
+                "ON_ERROR_STOP=1",
+                *args,
+                "--command",
+                "DROP SCHEMA public CASCADE; CREATE SCHEMA public;",
+                "--file",
+                str(sql),
+            ],
+            env,
+        )
+        engine.dispose()
 
         say("Restoring files…")
         for sub in STORAGE_DIRS:
@@ -461,6 +480,20 @@ def restore_backup(
             )
         # Sessions from the backup's point in time are not trusted: everyone signs in again
         db.execute(text("UPDATE refresh_tokens SET revoked_at = now() WHERE revoked_at IS NULL"))
+        # Redis isn't restored. Work in flight when the archive was made cannot
+        # resume from that point in time, so don't leave the GUI waiting forever.
+        message = "Cancelled by backup restore. Submit this job again."
+        db.execute(
+            text("UPDATE scans SET status = 'failed', error = :error WHERE status IN ('queued', 'parsing')"),
+            {"error": message},
+        )
+        db.execute(
+            text(
+                "UPDATE report_jobs SET status = 'failed', error = :error, finished_at = now() "
+                "WHERE status IN ('queued', 'running')"
+            ),
+            {"error": message},
+        )
         audit(
             db,
             "backup.restored",
@@ -470,3 +503,68 @@ def restore_backup(
         )
         db.commit()
     return manifest
+
+
+def restore_status() -> dict[str, Any] | None:
+    try:
+        return json.loads((backup_dir() / RESTORE_STATUS_NAME).read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def record_restore(data: dict[str, Any]) -> None:
+    path = backup_dir() / RESTORE_STATUS_NAME
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data))
+    temporary.chmod(0o600)
+    temporary.replace(path)
+
+
+def run_gui_restore(name: str, operation: str) -> None:
+    """Background work in the API; the request keeps its exclusive maintenance lock."""
+    from app.core.db import SessionLocal
+
+    state = {
+        "id": operation,
+        "name": name,
+        "state": "running",
+        "stage": "Checking archive…",
+        "safety_backup": None,
+        "error": "",
+    }
+
+    def progress(message: str) -> None:
+        state["stage"] = message
+        record_restore(state)
+
+    try:
+        progress("Checking archive…")
+        archive = backup_file(name)
+        manifest = read_manifest(archive)
+        if manifest.get("format") != FORMAT:
+            raise BackupError("Unsupported backup format")
+        _check_revision(str(manifest.get("db_revision") or ""))
+        with tarfile.open(archive, "r:gz") as tar:
+            _safe_members(tar)
+        for tool in ("pg_dump", "pg_restore", "psql"):
+            _pg_tool(tool)
+        progress("Saving a safety backup of current data…")
+        with SessionLocal() as db:
+            state["safety_backup"] = create_backup(db).name
+        # Invalidate every job queued against the previous database, including jobs
+        # already reserved by another worker. The new generation survives restarts.
+        (settings.storage_dir / ".data-generation").write_text(uuid.uuid4().hex)
+        restore_backup(archive, force=True, say=progress)
+        state.update(state="done", stage="Restore complete. Sign in again.")
+    except Exception as exc:
+        log.exception("GUI restore failed")
+        state.update(
+            state="failed",
+            stage="Restore failed",
+            error=(str(exc) if isinstance(exc, BackupError) else "Restore failed. Check the server logs."),
+        )
+    finally:
+        try:
+            record_restore(state)
+        finally:
+            release_lock()

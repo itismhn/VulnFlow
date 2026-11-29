@@ -9,6 +9,7 @@ from app import __version__
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.core.maintenance import MaintenanceMiddleware
 from app.services.reporting.builtin import ensure_builtin_templates
 from app.services.sla import ensure_default_policy
 
@@ -63,3 +64,4 @@ def health() -> dict[str, str]:
 
 
 app.include_router(api_router)
+app.add_middleware(MaintenanceMiddleware)
