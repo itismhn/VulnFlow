@@ -65,7 +65,12 @@ docker-env:  ## Create .env with random secrets (for plain-http trial use)
 	@echo "Wrote .env. RM_COOKIE_SECURE=false: set it to true once you serve over HTTPS."
 
 docker-up:  ## Build and start the production stack
-	$(COMPOSE) up -d --build
+	@started=$$(date -u +%Y-%m-%dT%H:%M:%SZ); \
+	$(COMPOSE) up -d --build || { \
+		status=$$?; \
+		$(COMPOSE) logs --no-color --since "$$started" --tail=60 migrate >&2; \
+		exit $$status; \
+	}
 
 docker-down:  ## Stop the production stack (data volumes are kept)
 	$(COMPOSE) down

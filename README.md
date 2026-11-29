@@ -333,7 +333,8 @@ Notes:
 - **Sign-in succeeds but you land back on the login page:** you are on plain `http://` with `RM_COOKIE_SECURE=true`. Set it to `false`, or put HTTPS in front.
 - **`api` keeps restarting with "Set RM_SECRET_KEY…":** the key is missing, still `change-me`, or shorter than 32 characters.
 - **`required variable POSTGRES_PASSWORD is missing`:** you ran `docker compose` without `--env-file .env`. Use the `make docker-*` targets.
-- **API cannot connect to the database after changing `POSTGRES_PASSWORD`:** the database volume keeps the original password. Change it back, or update the password inside PostgreSQL.
+- **`service "migrate" didn't complete successfully: exit 1`:** `make docker-up` prints the migration logs on failure. With Compose directly, run `docker compose -f deploy/docker-compose.yml --env-file .env logs --tail=60 migrate` from the repo root.
+- **`password authentication failed for user "report_manager"`:** PostgreSQL keeps its password in the database volume. If you generated a new `.env` or moved to a new checkout, use the `POSTGRES_PASSWORD` from the working deployment and retry. Preserve the database volume to keep your data. If the old Report Manager stack is still running, stop it from its original checkout with `make docker-down` before starting VulnFlow on the same volumes.
 - **Upload stuck in "queued":** the worker is not running. Check `make docker-logs` (Docker) or the `make worker` terminal.
 - **PDF reports fail outside Docker:** install Pango (see requirements above).
 - **`unable to get image 'vulnflow-api:latest': request returned 500`:** the Docker client can't reach a Linux engine. Docker Desktop is not running, it is set to Windows containers, or the host only has the Windows Server engine. See [Servers without internet access](#servers-without-internet-access).
