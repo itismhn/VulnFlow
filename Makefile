@@ -1,5 +1,5 @@
 .PHONY: help install dev-db migrate api worker web test lint typecheck demo version-check release \
-	docker-env docker-up docker-down docker-ps docker-logs docker-admin docker-demo docker-backup docker-restore docker-bundle
+	docker-env docker-up docker-upgrade docker-down docker-ps docker-logs docker-admin docker-demo docker-backup docker-restore docker-bundle
 
 BACKEND := backend
 FRONTEND := frontend
@@ -66,11 +66,16 @@ docker-env:  ## Create .env with random secrets (for plain-http trial use)
 
 docker-up:  ## Build and start the production stack
 	@started=$$(date -u +%Y-%m-%dT%H:%M:%SZ); \
-	$(COMPOSE) up -d --build || { \
+	$(COMPOSE) up -d --build --wait || { \
 		status=$$?; \
 		$(COMPOSE) logs --no-color --since "$$started" --tail=60 migrate >&2; \
 		exit $$status; \
 	}
+
+docker-upgrade:  ## Pull updates and restart Docker with the existing settings and data
+	@test -f .env || { echo "Restore this installation's .env before upgrading." >&2; exit 1; }
+	git pull --ff-only
+	$(MAKE) docker-up
 
 docker-down:  ## Stop the production stack (data volumes are kept)
 	$(COMPOSE) down

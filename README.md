@@ -119,11 +119,16 @@ The password must be changed at first sign-in, and the new one has to meet the p
 
 **Want to look around first?** `make docker-demo` loads fictional data: five networks and four monthly scans.
 
+#### Upgrade an existing Docker installation
+
+From your existing VulnFlow checkout, run `make docker-upgrade`. It fast-forwards your Git branch, builds the images, applies pending migrations, and waits for the web UI to become healthy. Your local `.env` and Docker data volumes carry forward between releases. If you are moving from the older Report Manager checkout, follow the [database password recovery steps](#troubleshooting) before the first upgrade.
+
 Day-to-day Docker commands:
 
 | Command | What it does |
 |---|---|
-| `make docker-up` | Build and start, or apply changes after `git pull` / editing `.env` (migrations run automatically) |
+| `make docker-upgrade` | Pull, rebuild, apply pending migrations, and wait for the stack |
+| `make docker-up` | Build and start from the current checkout, using the current `.env` |
 | `make docker-down` | Stop the stack. Data volumes are kept |
 | `make docker-ps` | Container status and health |
 | `make docker-logs` | Follow logs from all containers |
@@ -148,23 +153,26 @@ cd VulnFlow
 
 # Same as `make docker-env`: write .env with random secrets, cookies over plain http
 function New-Hex($bytes) { $b = [byte[]]::new($bytes); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') }) }
-(Get-Content .env.example) `
-  -replace '^RM_SECRET_KEY=.*', "RM_SECRET_KEY=$(New-Hex 48)" `
-  -replace '^POSTGRES_PASSWORD=.*', "POSTGRES_PASSWORD=$(New-Hex 24)" `
-  -replace '^RM_COOKIE_SECURE=.*', 'RM_COOKIE_SECURE=false' |
-  Set-Content .env -Encoding ascii
+if (-not (Test-Path -LiteralPath .env)) {
+  (Get-Content .env.example) `
+    -replace '^RM_SECRET_KEY=.*', "RM_SECRET_KEY=$(New-Hex 48)" `
+    -replace '^POSTGRES_PASSWORD=.*', "POSTGRES_PASSWORD=$(New-Hex 24)" `
+    -replace '^RM_COOKIE_SECURE=.*', 'RM_COOKIE_SECURE=false' |
+    Set-Content .env -Encoding ascii
+}
 
 # Shortcut for the long compose command (lasts for this PowerShell window)
 function vf { docker compose -f deploy/docker-compose.yml --env-file .env @args }
 
-vf up -d --build
+vf up -d --build --wait
 ```
 
 Open <http://localhost:8080> and sign in with the [default admin](#default-admin-account). The `make` targets map to `vf` like this:
 
 | Make target | PowerShell |
 |---|---|
-| `make docker-up` | `vf up -d --build` |
+| `make docker-upgrade` | `git pull --ff-only; if ($LASTEXITCODE -eq 0) { vf up -d --build --wait }` |
+| `make docker-up` | `vf up -d --build --wait` |
 | `make docker-down` | `vf down` |
 | `make docker-ps` | `vf ps` |
 | `make docker-logs` | `vf logs -f --tail=100` |
