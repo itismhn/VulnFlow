@@ -276,6 +276,27 @@ Run these inside `backend/` with `.venv/bin/python -m app.cli …`, or in Docker
 | `restore FILE [--yes] [--force]` | Replace **all** data with a backup. `FILE` is a path or the name of an archive in the backup folder |
 | `--help` | Show all commands and options |
 
+### Reset a forgotten admin password
+
+If another administrator can sign in, ask them to open **Users**, find your account, and select **Reset password**.
+
+If you are the only administrator, create a temporary recovery admin from the server terminal. For Docker, run this from the project directory while the stack is running:
+
+```bash
+docker compose -f deploy/docker-compose.yml --env-file .env exec api \
+  python -m app.cli create-admin --username recovery-admin
+```
+
+For a local installation, run this inside `backend/`:
+
+```bash
+.venv/bin/python -m app.cli create-admin --username recovery-admin
+```
+
+The `--email` option is optional and defaults to `admin@example.com`. If that address is already registered, append `--email recovery@example.com`, using an address that is unused in VulnFlow. The username must also be unused.
+
+The command prints a temporary password. Sign in as `recovery-admin`, change its password when prompted, then open **Users** and select **Reset password** for your original admin account. Sign in to your original account with the password you just set and change it when prompted. Once access is restored, open **Users** and select **Disable account** for the temporary recovery account.
+
 ### Configuration
 
 All settings are environment variables with the `RM_` prefix. See [.env.example](.env.example) for the full list. The ones you will most likely change:
